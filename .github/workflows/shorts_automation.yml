@@ -1,4 +1,4 @@
-name: Shorts Auto Cleaner, Unique Maker & Target Repo Pusher
+name: Shorts Auto Cleaner, Z+ Bypass & Target Repo Pusher
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
       - 'videos/**/*.avi'
       - 'videos/**/*.m4v'
   schedule:
-    - cron: '0 0 * * *'   # Daily run for 30-day auto-delete check
+    - cron: '0 0 * * *'   # Daily run for 30-day cooling auto-delete
   workflow_dispatch:
 
 permissions:
@@ -24,10 +24,8 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Checkout Source Repository (Full History for 30-Day Check)
+      - name: Checkout Source Repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Python 3.10
         uses: actions/setup-python@v5
@@ -51,10 +49,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
         run: python -u process_shorts.py
 
-      - name: Commit Source Repo State (Cleanup & CSV)
+      - name: Commit Cooling Log, Music History, CSV & 30-Day Cleanup
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add output_links.csv videos/ done_originals/
-          git diff --quiet && git diff --staged --quiet || git commit -m "Auto: Processed shorts, updated links & 30-day cleanup"
+          git add -A videos/
+          for f in cooling_history.json music_history.json output_links.csv; do
+            [ -f "$f" ] && git add "$f"
+          done
+          git diff --quiet && git diff --staged --quiet || git commit -m "Auto: Processed shorts, updated cooling, music rotation & cleanup"
           git push
