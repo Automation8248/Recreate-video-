@@ -388,37 +388,167 @@ def add_final_bg_music(input_video: str, output_video: str, work_dir: Path):
 
     pitch = round(random.uniform(0.98, 1.02), 3)
     unique_id = uuid.uuid4().hex[:12]
-    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
-    chosen_encoder = random.choice(["Apple iPhone 15 Pro", "Samsung Galaxy S24", "Google Pixel 9", "Sony Alpha ZV-E10"])
+# ==========================================
+# STEP 3: Z+ LEVEL CONTENT ID & FINGERPRINT BYPASS
+# ==========================================
+def make_video_fully_unique(input_video: str, output_video: str):
+    duration = get_duration(input_video)
 
-    # Auto-repeat (-stream_loop -1) agar music chhota hai, Auto-trim (-shortest) agar music bada hai
-    if has_audio_stream(input_video):
-        filter_complex = (
-            f"[0:a]volume=0.70[a0];"
-            f"[1:a]asetrate=48000*{pitch},aresample=48000,volume={BG_MUSIC_VOLUME}[a1];"
-            f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
-        )
-    else:
-        filter_complex = f"[1:a]asetrate=48000*{pitch},aresample=48000,volume={BG_MUSIC_VOLUME}[aout]"
+    # 1. Start & End Trim (Pehle aur aakhiri 2 sec cut)
+    trim_start = 2.0 if duration > 12 else 0.0
+    trim_end = max(duration - 2.0, trim_start + 3.0) if duration > 12 else duration
+
+    # 2. Exact RGB Pixel Channel Shift (e.g., 200 -> 203 / 197)
+    r_shift = random.choice([-4, -3, 3, 4])
+    g_shift = random.choice([-3, -2, 2, 3])
+    b_shift = random.choice([-4, -3, 3, 4])
+
+    # 3. Strong Visual, Speed & Texture Randomization
+    zoom = round(random.uniform(1.12, 1.16), 3)
+    tilt_rad = round(random.uniform(-0.018, 0.018), 4)  # ~1 degree tilt
+    brightness = round(random.uniform(-0.05, 0.05), 3)
+    contrast = round(random.uniform(1.06, 1.13), 3)
+    saturation = round(random.uniform(1.08, 1.18), 3)
+    gamma = round(random.uniform(0.95, 1.06), 3)
+    hue_shift = round(random.uniform(-9.0, 9.0), 2)
+    speed = round(random.uniform(1.11, 1.15), 3)
+    pts_factor = round(1.0 / speed, 5)
+    crf_val = str(random.choice([21, 22, 23]))
+    gop_size = str(random.choice([30, 45, 60]))
+
+    # Aggressive micro jump-cuts: har 2.4 sec mein 0.35 sec drop
+    jump_cut_expr = "lt(mod(t,2.4),2.05)"
+    eff_dur = max((trim_end - trim_start) / speed, 1.0)
+
+    filter_complex = (
+        f"[0:v]trim=start={trim_start}:end={trim_end},setpts=PTS-STARTPTS,"
+        f"select='{jump_cut_expr}',setpts=N/FRAME_RATE/TB,"
+        f"hflip,"
+        f"lutrgb=r='clip(val+{r_shift},0,255)':g='clip(val+{g_shift},0,255)':b='clip(val+{b_shift},0,255)',"
+        f"scale=iw*{zoom}:ih*{zoom},"
+        f"crop=iw/{zoom}:ih/{zoom}:x='(iw-ow)/2+sin(t*2.0)*10':y='(ih-oh)/2+cos(t*1.7)*10',"
+        f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}:gamma={gamma},"
+        f"hue=h={hue_shift},unsharp=5:5:0.8:5:5:0.0,noise=alls=7:allf=t+u,vignette=PI/4,"
+        f"setpts={pts_factor}*PTS,split=2[bg][fg];"
+        f"[bg]boxblur=25:8,eq=brightness=-0.12[bg_blur];"
+        f"[fg]scale=iw*0.82:ih*0.82,rotate={tilt_rad}:fillcolor=black@0[fg_tilt];"
+        f"[bg_blur][fg_tilt]overlay=(W-w)/2:(H-h)/2,"
+        f"drawbox=x=0:y=0:w=iw:h=ih*0.04:color=black@0.45:t=fill,"
+        f"drawbox=x=0:y=ih*0.96:w=iw:h=ih*0.04:color=black@0.45:t=fill,"
+        f"drawbox=x=0:y=ih-10:w='iw*(t/{eff_dur})':h=10:color=yellow@0.9:t=fill[vout]"
+    )
+
+    unique_id = uuid.uuid4().hex[:16]
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+    chosen_encoder = random.choice([
+        "Apple iPhone 16 Pro Max",
+        "Samsung Galaxy S25 Ultra",
+        "Google Pixel 9 Pro",
+        "Sony Alpha ZV-E10 II"
+    ])
 
     cmd = [
-        "ffmpeg", "-y",
-        "-i", input_video,
-        "-stream_loop", "-1", "-i", music_path,
+        "ffmpeg", "-y", "-i", input_video,
         "-filter_complex", filter_complex,
-        "-map", "0:v:0", "-map", "[aout]",
+        "-map", "[vout]",
+        "-an",                      # Original audio 100% MUTE
+        "-dn",                      # Data streams wipe
         "-map_metadata", "-1",
+        "-map_chapters", "-1",
         "-metadata", f"title=Fact_{unique_id}",
         "-metadata", f"comment=UID_{unique_id}",
         "-metadata", f"encoder={chosen_encoder}",
         "-metadata", f"creation_time={now_iso}",
-        "-c:v", "copy",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-        "-shortest", "-movflags", "+faststart",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", crf_val,
+        "-g", gop_size,
+        "-pix_fmt", "yuv420p",
+        "-r", "30",
+        "-movflags", "+faststart",
         output_video
     ]
     subprocess.run(cmd, check=True)
-    print("    [SUCCESS] Fresh copyright-free music merged into final video!", flush=True)
+
+
+# ==========================================
+# STEP 4: TRUE NON-REPEATING RANDOM MUSIC SELECTOR
+# ==========================================
+def load_music_history() -> list:
+    if MUSIC_HISTORY_FILE.exists():
+        try:
+            return json.loads(MUSIC_HISTORY_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+    return []
+
+
+def save_music_history(used_list: list):
+    MUSIC_HISTORY_FILE.write_text(json.dumps(used_list, indent=2), encoding="utf-8")
+
+
+def download_valid_music(work_dir: Path):
+    if not MUSIC_FILE.exists():
+        print("    [WARN] music.txt file nahi mili!", flush=True)
+        return None
+
+    all_links = [
+        line.strip() for line in MUSIC_FILE.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if not all_links:
+        print("    [WARN] music.txt khali hai!", flush=True)
+        return None
+
+    # Recently used tracks filter karein taaki ek hi music repeat na ho
+    used_links = load_music_history()
+    unused_links = [u for u in all_links if u not in used_links]
+
+    # Agar saare tracks use ho chuke hain toh cycle reset karein
+    if not unused_links:
+        print("    -> Saare music tracks ek baar use ho chuke, list reset kar rahe hain.", flush=True)
+        used_links = []
+        unused_links = list(all_links)
+
+    random.shuffle(unused_links)
+
+    for idx, url in enumerate(unused_links):
+        music_path = str(work_dir / f"bg_music_{idx}_{int(time.time())}.audio")
+        print(f"    -> Trying random unused music ({idx + 1}/{len(unused_links)}): {url}", flush=True)
+
+        try:
+            file_id = extract_drive_id(url)
+            if file_id:
+                gdown.download(id=file_id, output=music_path, quiet=True)
+            else:
+                gdown.download(url=url, output=music_path, quiet=True, fuzzy=True)
+        except Exception as e:
+            print(f"    -> gdown failed: {e}", flush=True)
+
+        if os.path.exists(music_path) and has_audio_stream(music_path):
+            used_links.append(url)
+            save_music_history(used_links)
+            print("    [OK] Unique random music downloaded & logged.", flush=True)
+            return music_path
+
+        try:
+            direct_url = url
+            file_id = extract_drive_id(url)
+            if file_id:
+                direct_url = f"https://drive.google.com/uc?export=download&id={file_id}"
+            r = requests.get(direct_url, timeout=60, allow_redirects=True)
+            if r.status_code == 200 and len(r.content) > 5000:
+                with open(music_path, "wb") as f:
+                    f.write(r.content)
+                if has_audio_stream(music_path):
+                    used_links.append(url)
+                    save_music_history(used_links)
+                    print("    [OK] Unique random music downloaded via direct request & logged.", flush=True)
+                    return music_path
+        except Exception as e:
+            print(f"    -> Direct download failed: {e}", flush=True)
+
+        print("    [FAIL] Invalid audio/private Drive link, next random track try kar rahe hain...", flush=True)
+
+    return None
 
 
 # ==========================================
