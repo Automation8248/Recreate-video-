@@ -25,6 +25,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 INPUT_DIR = Path("videos")
 MUSIC_FILE = Path("music.txt")
 COOLING_FILE = Path("cooling_history.json")
+MUSIC_HISTORY_FILE = Path("music_history.json")   # <--- Yeh line add karein
 LINKS_CSV = Path("output_links.csv")
 
 # Target Repo Settings (Final video file yahan save hogi)
