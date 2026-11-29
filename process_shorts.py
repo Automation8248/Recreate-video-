@@ -710,14 +710,12 @@ def push_video_to_target_repo(video_path: str, output_filename: str) -> str:
 
 
 # ==========================================
-# MAIN BATCH RUNNER
+# MAIN BATCH RUNNER (FIXED)
 # ==========================================
 def process_all_videos():
-    # 1. Load cooling log & delete 30+ days old videos
     cooling_history = load_cooling_history()
     cooling_history = cleanup_expired_videos(cooling_history)
 
-    # 2. Pick only NEW videos (jo cooling_history mein nahi hain)
     videos = [
         p for p in INPUT_DIR.iterdir()
         if p.is_file()
@@ -742,8 +740,10 @@ def process_all_videos():
                 step1 = str(work_dir / "s1_nocap.mp4")
                 step2 = str(work_dir / "s2_audio.mp4")
                 step3 = str(work_dir / "s3_unique.mp4")
-                unique_tag = uuid.uuid4().hex[:6]
-                final_name = f"{video_file.stem}_{unique_tag}.mp4"
+
+                # Long SnapInsta filename ki jagah clean short filename
+                unique_tag = uuid.uuid4().hex[:8]
+                final_name = f"fact_{unique_tag}.mp4"
                 final_out = str(work_dir / final_name)
 
                 print("  [1/6] Removing auto-captions (Zero-Leak 2-Pass)...", flush=True)
@@ -752,11 +752,16 @@ def process_all_videos():
                 print("  [2/6] Handling original audio...", flush=True)
                 clean_audio(step1, step2, work_dir)
 
-                print("  [3/6] Applying strong copyright & visual fingerprint bypass...", flush=True)
+                print("  [3/6] Applying Z+ copyright & visual fingerprint bypass...", flush=True)
                 make_video_fully_unique(step2, step3)
 
                 print("  [4/6] Adding final random copyright-free music from music.txt...", flush=True)
                 add_final_bg_music(step3, final_out, work_dir)
+
+                # Safety check: agar kisi wajah se final_out na bani ho toh step3 copy kar le
+                if not os.path.exists(final_out) or os.path.getsize(final_out) < 1000:
+                    print("  [WARN] final_out missing/empty after music step, using step3 fallback.", flush=True)
+                    shutil.copy2(step3, final_out)
 
                 print(f"  [5/6] Pushing final video file directly to {TARGET_REPO}...", flush=True)
                 target_path = push_video_to_target_repo(final_out, final_name)
@@ -765,14 +770,10 @@ def process_all_videos():
                 server_name, direct_link = upload_with_fallback(final_out)
                 save_link_to_csv(video_file.name, server_name, direct_link, target_path)
 
-            # Video ko turant delete nahi karega — 30-day cooling log mein daal dega
+            # Cooling log update (30 din baad auto-delete hoga)
             cooling_history[video_file.name] = time.time()
             save_cooling_history(cooling_history)
             print(f"<<< DONE: {video_file.name} (30-day cooling started) -> {target_path}", flush=True)
 
         except Exception as e:
             print(f"[ERROR] Failed on {video_file.name}: {e}", flush=True)
-
-
-if __name__ == "__main__":
-    process_all_videos()
