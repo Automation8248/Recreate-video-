@@ -94,7 +94,7 @@ def cleanup_expired_videos(history: dict) -> dict:
 
 
 # ==========================================
-# HELPER: DURATION, AUDIO & DRIVE ID
+# HELPER: DURATION, AUDIO, DRIVE ID & JSON
 # ==========================================
 def get_duration(video_path: str) -> float:
     cmd = [
@@ -298,7 +298,7 @@ def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
 # ==========================================
 def clean_audio(input_video: str, output_video: str, work_dir: Path, mode: str = AUDIO_MODE):
     if MUTE_ORIGINAL_AUDIO or not has_audio_stream(input_video):
-        shutil.copy(input_video, output_video)
+        shutil.copy2(input_video, output_video)
         return
 
     raw_wav = str(work_dir / f"temp_audio_{int(time.time())}.wav")
@@ -357,7 +357,6 @@ def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path)
     jump_cut_expr = "lt(mod(t,2.4),2.05)"
     eff_dur = max((trim_end - trim_start) / speed, 1.0)
 
-    # Download random 40% B-roll image from images.txt
     broll_img = download_valid_image(work_dir)
 
     unique_id = uuid.uuid4().hex[:16]
@@ -371,7 +370,6 @@ def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path)
 
     if broll_img:
         print("    -> Applying 60% Top Video + 40% Bottom Image Split-Screen (1080x1920)...", flush=True)
-        # Top 60% = 1080x1152 | Bottom 40% = 1080x768 -> Total = 1080x1920
         filter_complex = (
             f"[0:v]trim=start={trim_start}:end={trim_end},setpts=PTS-STARTPTS,"
             f"select='{jump_cut_expr}',setpts=N/FRAME_RATE/TB,"
@@ -734,6 +732,11 @@ def process_all_videos():
     for video_file in videos:
         print(f"\n>>> Processing: {video_file.name}", flush=True)
         try:
+            # Corrupted ya Git LFS pointer file check
+            if video_file.stat().st_size < 10_000:
+                print(f"  [SKIP] {video_file.name} corrupted ya LFS pointer file hai (size < 10KB).", flush=True)
+                continue
+
             duration = get_duration(str(video_file))
             if duration > MAX_DURATION_SEC:
                 print(f"  [SKIP] {video_file.name} is {duration:.1f}s (2 min limit se zyada).", flush=True)
