@@ -1,4 +1,4 @@
-name: Shorts Auto fact
+name: Shorts Auto
 
 on:
   push:
@@ -28,7 +28,7 @@ jobs:
         working-directory: "Intresting Fact"
 
     steps:
-      - name: Checkout Source Repository
+      - name: Checkout Source Repository (With Git LFS)
         uses: actions/checkout@v4
         with:
           lfs: true
@@ -49,6 +49,11 @@ jobs:
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Check Video Files (Debug Size & Type)
+        run: |
+          ls -lh videos/ || true
+          file videos/* || true
 
       - name: Run Shorts Automation Pipeline
         env:
