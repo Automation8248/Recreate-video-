@@ -25,7 +25,7 @@ warnings.filterwarnings("ignore", category=UserWarning)
 INPUT_DIR = Path("videos")
 MUSIC_FILE = Path("music.txt")
 COOLING_FILE = Path("cooling_history.json")
-MUSIC_HISTORY_FILE = Path("music_history.json")   # <--- Yeh line add karein
+MUSIC_HISTORY_FILE = Path("music_history.json")
 LINKS_CSV = Path("output_links.csv")
 
 # Target Repo Settings (Final video file yahan save hogi)
@@ -235,161 +235,6 @@ def clean_audio(input_video: str, output_video: str, work_dir: Path, mode: str =
 
 
 # ==========================================
-# STEP 3: EXTREME CONTENT ID, PIXEL (200->201) & METADATA BYPASS
-# ==========================================
-def make_video_fully_unique(input_video: str, output_video: str):
-    duration = get_duration(input_video)
-
-    # 1. Temporal Micro Jump-Cuts (har 3.5 sec par 0.3 sec cut -> Content ID timeline break)
-    trim_start = 1.5 if duration > 10 else 0.0
-    trim_end = max(duration - 1.5, trim_start + 3.0) if duration > 10 else duration
-
-    # 2. Exact Pixel RGB Channel Shift (e.g., 200 -> 201/202/198)
-    r_shift = random.choice([-3, -2, 2, 3])
-    g_shift = random.choice([-2, -1, 1, 2])
-    b_shift = random.choice([-3, -2, 2, 3])
-
-    # 3. Color, Speed, Zoom & Quality Randomization
-    zoom = round(random.uniform(1.10, 1.14), 3)
-    brightness = round(random.uniform(-0.04, 0.04), 3)
-    contrast = round(random.uniform(1.04, 1.10), 3)
-    saturation = round(random.uniform(1.05, 1.14), 3)
-    hue_shift = round(random.uniform(-6.0, 6.0), 2)
-    speed = round(random.uniform(1.08, 1.12), 3)
-    pts_factor = round(1.0 / speed, 5)
-    crf_val = str(random.choice([21, 22, 23]))
-
-    # Jump-cut select expression: har 3.5 sec mein 0.3 sec drop karega
-    jump_cut_expr = "lt(mod(t,3.5),3.2)"
-
-    # Dynamic crop + RGB pixel shift + Blurred Frame + Vignette + Animated Progress Bar
-    filter_complex = (
-        f"[0:v]trim=start={trim_start}:end={trim_end},setpts=PTS-STARTPTS,"
-        f"select='{jump_cut_expr}',setpts=N/FRAME_RATE/TB,"
-        f"hflip,"
-        f"lutrgb=r='clip(val+{r_shift},0,255)':g='clip(val+{g_shift},0,255)':b='clip(val+{b_shift},0,255)',"
-        f"scale=iw*{zoom}:ih*{zoom},"
-        f"crop=iw/{zoom}:ih/{zoom}:x='(iw-ow)/2+sin(t*1.5)*6':y='(ih-oh)/2+cos(t*1.2)*6',"
-        f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation},"
-        f"hue=h={hue_shift},noise=alls=5:allf=t+u,vignette=PI/5,"
-        f"setpts={pts_factor}*PTS,split=2[bg][fg];"
-        f"[bg]boxblur=22:6[bg_blur];"
-        f"[fg]scale=iw*0.86:ih*0.86[fg_small];"
-        f"[bg_blur][fg_small]overlay=(W-w)/2:(H-h)/2,"
-        f"drawbox=x=0:y=ih-8:w='iw*(t/{max(trim_end-trim_start,1)})':h=8:color=white@0.85:t=fill[vout]"
-    )
-
-    # 4. Complete Metadata Wipe + Fresh Unique Container Tags
-    unique_id = uuid.uuid4().hex[:14]
-    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
-    chosen_encoder = random.choice([
-        "Apple iPhone 16 Pro",
-        "Samsung Galaxy S25 Ultra",
-        "Google Pixel 9 Pro",
-        "Sony Alpha ZV-E10"
-    ])
-
-    cmd = [
-        "ffmpeg", "-y", "-i", input_video,
-        "-filter_complex", filter_complex,
-        "-map", "[vout]",
-        "-an",  # Original audio 100% MUTE (sirf music.txt ka fresh audio lagega)
-        "-map_metadata", "-1",
-        "-map_chapters", "-1",
-        "-metadata", f"title=Fact_{unique_id}",
-        "-metadata", f"comment=UID_{unique_id}",
-        "-metadata", f"encoder={chosen_encoder}",
-        "-metadata", f"creation_time={now_iso}",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", crf_val,
-        "-pix_fmt", "yuv420p",
-        "-r", "30",  # Frame rate standardize (jump-cuts smooth rakhne ke liye)
-        "-movflags", "+faststart",
-        output_video
-    ]
-    subprocess.run(cmd, check=True)
-
-# ==========================================
-# STEP 4: FINAL RANDOM BACKGROUND MUSIC (music.txt)
-# ==========================================
-def extract_drive_id(url: str):
-    patterns = [
-        r"/file/d/([a-zA-Z0-9_-]+)",
-        r"[?&]id=([a-zA-Z0-9_-]+)",
-        r"/uc\?.*id=([a-zA-Z0-9_-]+)"
-    ]
-    for pat in patterns:
-        m = re.search(pat, url)
-        if m:
-            return m.group(1)
-    return None
-
-
-def download_valid_music(work_dir: Path):
-    if not MUSIC_FILE.exists():
-        print("    [WARN] music.txt file nahi mili!", flush=True)
-        return None
-
-    links = [
-        line.strip() for line in MUSIC_FILE.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    if not links:
-        print("    [WARN] music.txt khali hai!", flush=True)
-        return None
-
-    random.shuffle(links)
-
-    for idx, url in enumerate(links):
-        music_path = str(work_dir / f"bg_music_{idx}_{int(time.time())}.audio")
-        print(f"    -> Trying music link ({idx + 1}/{len(links)}): {url}", flush=True)
-
-        try:
-            file_id = extract_drive_id(url)
-            if file_id:
-                gdown.download(id=file_id, output=music_path, quiet=True)
-            else:
-                gdown.download(url=url, output=music_path, quiet=True, fuzzy=True)
-        except Exception as e:
-            print(f"    -> gdown failed: {e}", flush=True)
-
-        if os.path.exists(music_path) and has_audio_stream(music_path):
-            print("    [OK] Valid music file downloaded via gdown.", flush=True)
-            return music_path
-
-        try:
-            direct_url = url
-            file_id = extract_drive_id(url)
-            if file_id:
-                direct_url = f"https://drive.google.com/uc?export=download&id={file_id}"
-            r = requests.get(direct_url, timeout=60, allow_redirects=True)
-            if r.status_code == 200 and len(r.content) > 5000:
-                with open(music_path, "wb") as f:
-                    f.write(r.content)
-                if has_audio_stream(music_path):
-                    print("    [OK] Valid music file downloaded via direct request.", flush=True)
-                    return music_path
-        except Exception as e:
-            print(f"    -> Direct download failed: {e}", flush=True)
-
-        print("    [FAIL] Invalid audio or private Drive link, next link try kar rahe hain...", flush=True)
-
-    return None
-
-
-def add_final_bg_music(input_video: str, output_video: str, work_dir: Path):
-    if not ADD_BG_MUSIC:
-        shutil.copy(input_video, output_video)
-        return
-
-    music_path = download_valid_music(work_dir)
-    if not music_path:
-        print("    [WARN] Koi bhi music download nahi ho paya, bina music ke aage badh rahe hain.", flush=True)
-        shutil.copy(input_video, output_video)
-        return
-
-    pitch = round(random.uniform(0.98, 1.02), 3)
-    unique_id = uuid.uuid4().hex[:12]
-# ==========================================
 # STEP 3: Z+ LEVEL CONTENT ID & FINGERPRINT BYPASS
 # ==========================================
 def make_video_fully_unique(input_video: str, output_video: str):
@@ -406,7 +251,7 @@ def make_video_fully_unique(input_video: str, output_video: str):
 
     # 3. Strong Visual, Speed & Texture Randomization
     zoom = round(random.uniform(1.12, 1.16), 3)
-    tilt_rad = round(random.uniform(-0.018, 0.018), 4)  # ~1 degree tilt
+    tilt_rad = round(random.uniform(-0.018, 0.018), 4)
     brightness = round(random.uniform(-0.05, 0.05), 3)
     contrast = round(random.uniform(1.06, 1.13), 3)
     saturation = round(random.uniform(1.08, 1.18), 3)
@@ -452,8 +297,15 @@ def make_video_fully_unique(input_video: str, output_video: str):
         "ffmpeg", "-y", "-i", input_video,
         "-filter_complex", filter_complex,
         "-map", "[vout]",
-        "-an",                      # Original audio 100% MUTE
-        "-dn",                      # Data streams wipe
+    ]
+
+    if MUTE_ORIGINAL_AUDIO or not has_audio_stream(input_video):
+        cmd += ["-an"]
+    else:
+        cmd += ["-map", "0:a:0", "-af", f"atempo={speed}", "-c:a", "aac", "-b:a", "192k"]
+
+    cmd += [
+        "-dn",
         "-map_metadata", "-1",
         "-map_chapters", "-1",
         "-metadata", f"title=Fact_{unique_id}",
@@ -471,8 +323,21 @@ def make_video_fully_unique(input_video: str, output_video: str):
 
 
 # ==========================================
-# STEP 4: TRUE NON-REPEATING RANDOM MUSIC SELECTOR
+# STEP 4: TRUE NON-REPEATING RANDOM MUSIC (music.txt)
 # ==========================================
+def extract_drive_id(url: str):
+    patterns = [
+        r"/file/d/([a-zA-Z0-9_-]+)",
+        r"[?&]id=([a-zA-Z0-9_-]+)",
+        r"/uc\?.*id=([a-zA-Z0-9_-]+)"
+    ]
+    for pat in patterns:
+        m = re.search(pat, url)
+        if m:
+            return m.group(1)
+    return None
+
+
 def load_music_history() -> list:
     if MUSIC_HISTORY_FILE.exists():
         try:
@@ -499,11 +364,9 @@ def download_valid_music(work_dir: Path):
         print("    [WARN] music.txt khali hai!", flush=True)
         return None
 
-    # Recently used tracks filter karein taaki ek hi music repeat na ho
     used_links = load_music_history()
     unused_links = [u for u in all_links if u not in used_links]
 
-    # Agar saare tracks use ho chuke hain toh cycle reset karein
     if not unused_links:
         print("    -> Saare music tracks ek baar use ho chuke, list reset kar rahe hain.", flush=True)
         used_links = []
@@ -550,6 +413,52 @@ def download_valid_music(work_dir: Path):
         print("    [FAIL] Invalid audio/private Drive link, next random track try kar rahe hain...", flush=True)
 
     return None
+
+
+def add_final_bg_music(input_video: str, output_video: str, work_dir: Path):
+    if not ADD_BG_MUSIC:
+        shutil.copy2(input_video, output_video)
+        return
+
+    music_path = download_valid_music(work_dir)
+    if not music_path:
+        print("    [WARN] Koi bhi music download nahi ho paya, bina music ke aage badh rahe hain.", flush=True)
+        shutil.copy2(input_video, output_video)
+        return
+
+    pitch = round(random.uniform(0.98, 1.02), 3)
+    unique_id = uuid.uuid4().hex[:14]
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+    chosen_encoder = random.choice(["Apple iPhone 16 Pro Max", "Samsung Galaxy S25 Ultra", "Google Pixel 9 Pro"])
+
+    # Auto-repeat (-stream_loop -1) agar music chhota hai, Auto-trim (-shortest) agar music bada hai
+    if has_audio_stream(input_video):
+        filter_complex = (
+            f"[0:a]volume=0.70[a0];"
+            f"[1:a]asetrate=48000*{pitch},aresample=48000,volume={BG_MUSIC_VOLUME}[a1];"
+            f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        )
+    else:
+        filter_complex = f"[1:a]asetrate=48000*{pitch},aresample=48000,volume={BG_MUSIC_VOLUME}[aout]"
+
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", input_video,
+        "-stream_loop", "-1", "-i", music_path,
+        "-filter_complex", filter_complex,
+        "-map", "0:v:0", "-map", "[aout]",
+        "-map_metadata", "-1",
+        "-metadata", f"title=Fact_{unique_id}",
+        "-metadata", f"comment=UID_{unique_id}",
+        "-metadata", f"encoder={chosen_encoder}",
+        "-metadata", f"creation_time={now_iso}",
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+        "-shortest", "-movflags", "+faststart",
+        output_video
+    ]
+    subprocess.run(cmd, check=True)
+    print("    [SUCCESS] Fresh copyright-free music merged into final video!", flush=True)
 
 
 # ==========================================
@@ -710,12 +619,14 @@ def push_video_to_target_repo(video_path: str, output_filename: str) -> str:
 
 
 # ==========================================
-# MAIN BATCH RUNNER (FIXED)
+# MAIN BATCH RUNNER
 # ==========================================
 def process_all_videos():
+    # 1. Load cooling log & delete 30+ days old videos
     cooling_history = load_cooling_history()
     cooling_history = cleanup_expired_videos(cooling_history)
 
+    # 2. Pick only NEW videos (jo cooling_history mein nahi hain)
     videos = [
         p for p in INPUT_DIR.iterdir()
         if p.is_file()
@@ -741,7 +652,6 @@ def process_all_videos():
                 step2 = str(work_dir / "s2_audio.mp4")
                 step3 = str(work_dir / "s3_unique.mp4")
 
-                # Long SnapInsta filename ki jagah clean short filename
                 unique_tag = uuid.uuid4().hex[:8]
                 final_name = f"fact_{unique_tag}.mp4"
                 final_out = str(work_dir / final_name)
@@ -758,7 +668,7 @@ def process_all_videos():
                 print("  [4/6] Adding final random copyright-free music from music.txt...", flush=True)
                 add_final_bg_music(step3, final_out, work_dir)
 
-                # Safety check: agar kisi wajah se final_out na bani ho toh step3 copy kar le
+                # Safety check: agar kisi wajah se final_out na bani ho toh step3 fallback
                 if not os.path.exists(final_out) or os.path.getsize(final_out) < 1000:
                     print("  [WARN] final_out missing/empty after music step, using step3 fallback.", flush=True)
                     shutil.copy2(step3, final_out)
@@ -777,3 +687,7 @@ def process_all_videos():
 
         except Exception as e:
             print(f"[ERROR] Failed on {video_file.name}: {e}", flush=True)
+
+
+if __name__ == "__main__":
+    process_all_videos()
