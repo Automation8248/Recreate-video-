@@ -24,8 +24,10 @@ warnings.filterwarnings("ignore", category=UserWarning)
 # ==========================================
 INPUT_DIR = Path("videos")
 MUSIC_FILE = Path("music.txt")
+IMAGE_FILE = Path("images.txt")
 COOLING_FILE = Path("cooling_history.json")
 MUSIC_HISTORY_FILE = Path("music_history.json")
+IMAGE_HISTORY_FILE = Path("image_history.json")
 LINKS_CSV = Path("output_links.csv")
 
 # Target Repo Settings (Final video file yahan save hogi)
@@ -69,10 +71,6 @@ def save_cooling_history(history: dict):
 
 
 def cleanup_expired_videos(history: dict) -> dict:
-    """
-    Jin videos ka 30 days cooling complete ho gaya hai,
-    unhe videos/ folder se automatically delete karega.
-    """
     now_ts = time.time()
     cutoff_sec = COOLING_DAYS * 86400
     updated = {}
@@ -96,7 +94,7 @@ def cleanup_expired_videos(history: dict) -> dict:
 
 
 # ==========================================
-# HELPER: VIDEO DURATION & AUDIO CHECK
+# HELPER: DURATION, AUDIO & DRIVE ID
 # ==========================================
 def get_duration(video_path: str) -> float:
     cmd = [
@@ -116,6 +114,101 @@ def has_audio_stream(media_path: str) -> bool:
         return len(out) > 0
     except Exception:
         return False
+
+
+def extract_drive_id(url: str):
+    patterns = [
+        r"/file/d/([a-zA-Z0-9_-]+)",
+        r"[?&]id=([a-zA-Z0-9_-]+)",
+        r"/uc\?.*id=([a-zA-Z0-9_-]+)"
+    ]
+    for pat in patterns:
+        m = re.search(pat, url)
+        if m:
+            return m.group(1)
+    return None
+
+
+def load_json_list(path: Path) -> list:
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+    return []
+
+
+def save_json_list(path: Path, data: list):
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+# ==========================================
+# HELPER: RANDOM B-ROLL IMAGE DOWNLOADER (images.txt)
+# ==========================================
+def download_valid_image(work_dir: Path):
+    if not IMAGE_FILE.exists():
+        print("    [WARN] images.txt file nahi mili!", flush=True)
+        return None
+
+    all_links = [
+        line.strip() for line in IMAGE_FILE.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if not all_links:
+        print("    [WARN] images.txt khali hai!", flush=True)
+        return None
+
+    used_links = load_json_list(IMAGE_HISTORY_FILE)
+    unused_links = [u for u in all_links if u not in used_links]
+
+    if not unused_links:
+        print("    -> Saari images ek baar use ho chuki hain, list reset kar rahe hain.", flush=True)
+        used_links = []
+        unused_links = list(all_links)
+
+    random.shuffle(unused_links)
+
+    for idx, url in enumerate(unused_links):
+        img_path = str(work_dir / f"broll_img_{idx}_{int(time.time())}.jpg")
+        print(f"    -> Trying random unused image ({idx + 1}/{len(unused_links)}): {url}", flush=True)
+
+        # Method 1: gdown
+        try:
+            file_id = extract_drive_id(url)
+            if file_id:
+                gdown.download(id=file_id, output=img_path, quiet=True)
+            else:
+                gdown.download(url=url, output=img_path, quiet=True, fuzzy=True)
+        except Exception as e:
+            print(f"    -> gdown image failed: {e}", flush=True)
+
+        if os.path.exists(img_path) and cv2.imread(img_path) is not None:
+            used_links.append(url)
+            save_json_list(IMAGE_HISTORY_FILE, used_links)
+            print("    [OK] Valid B-roll image downloaded & logged.", flush=True)
+            return img_path
+
+        # Method 2: Direct requests fallback
+        try:
+            direct_url = url
+            file_id = extract_drive_id(url)
+            if file_id:
+                direct_url = f"https://drive.google.com/uc?export=download&id={file_id}"
+            r = requests.get(direct_url, timeout=60, allow_redirects=True)
+            if r.status_code == 200 and len(r.content) > 2000:
+                with open(img_path, "wb") as f:
+                    f.write(r.content)
+                if cv2.imread(img_path) is not None:
+                    used_links.append(url)
+                    save_json_list(IMAGE_HISTORY_FILE, used_links)
+                    print("    [OK] Valid B-roll image downloaded via direct request & logged.", flush=True)
+                    return img_path
+        except Exception as e:
+            print(f"    -> Direct image download failed: {e}", flush=True)
+
+        print("    [FAIL] Invalid image/private Drive link, next image try kar rahe hain...", flush=True)
+
+    return None
 
 
 # ==========================================
@@ -235,54 +328,37 @@ def clean_audio(input_video: str, output_video: str, work_dir: Path, mode: str =
 
 
 # ==========================================
-# STEP 3: Z+ LEVEL CONTENT ID & FINGERPRINT BYPASS
+# STEP 3: Z+ BYPASS + 60% VIDEO / 40% IMAGE SPLIT-SCREEN
 # ==========================================
-def make_video_fully_unique(input_video: str, output_video: str):
+def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path):
     duration = get_duration(input_video)
 
-    # 1. Start & End Trim (Pehle aur aakhiri 2 sec cut)
+    # 1. Start & End Trim
     trim_start = 2.0 if duration > 12 else 0.0
     trim_end = max(duration - 2.0, trim_start + 3.0) if duration > 12 else duration
 
-    # 2. Exact RGB Pixel Channel Shift (e.g., 200 -> 203 / 197)
+    # 2. Exact RGB Pixel Shift
     r_shift = random.choice([-4, -3, 3, 4])
     g_shift = random.choice([-3, -2, 2, 3])
     b_shift = random.choice([-4, -3, 3, 4])
 
     # 3. Strong Visual, Speed & Texture Randomization
-    zoom = round(random.uniform(1.12, 1.16), 3)
-    tilt_rad = round(random.uniform(-0.018, 0.018), 4)
-    brightness = round(random.uniform(-0.05, 0.05), 3)
-    contrast = round(random.uniform(1.06, 1.13), 3)
-    saturation = round(random.uniform(1.08, 1.18), 3)
-    gamma = round(random.uniform(0.95, 1.06), 3)
-    hue_shift = round(random.uniform(-9.0, 9.0), 2)
-    speed = round(random.uniform(1.11, 1.15), 3)
+    zoom = round(random.uniform(1.10, 1.15), 3)
+    brightness = round(random.uniform(-0.04, 0.04), 3)
+    contrast = round(random.uniform(1.05, 1.12), 3)
+    saturation = round(random.uniform(1.06, 1.16), 3)
+    gamma = round(random.uniform(0.96, 1.05), 3)
+    hue_shift = round(random.uniform(-8.0, 8.0), 2)
+    speed = round(random.uniform(1.10, 1.14), 3)
     pts_factor = round(1.0 / speed, 5)
     crf_val = str(random.choice([21, 22, 23]))
     gop_size = str(random.choice([30, 45, 60]))
 
-    # Aggressive micro jump-cuts: har 2.4 sec mein 0.35 sec drop
     jump_cut_expr = "lt(mod(t,2.4),2.05)"
     eff_dur = max((trim_end - trim_start) / speed, 1.0)
 
-    filter_complex = (
-        f"[0:v]trim=start={trim_start}:end={trim_end},setpts=PTS-STARTPTS,"
-        f"select='{jump_cut_expr}',setpts=N/FRAME_RATE/TB,"
-        f"hflip,"
-        f"lutrgb=r='clip(val+{r_shift},0,255)':g='clip(val+{g_shift},0,255)':b='clip(val+{b_shift},0,255)',"
-        f"scale=iw*{zoom}:ih*{zoom},"
-        f"crop=iw/{zoom}:ih/{zoom}:x='(iw-ow)/2+sin(t*2.0)*10':y='(ih-oh)/2+cos(t*1.7)*10',"
-        f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}:gamma={gamma},"
-        f"hue=h={hue_shift},unsharp=5:5:0.8:5:5:0.0,noise=alls=7:allf=t+u,vignette=PI/4,"
-        f"setpts={pts_factor}*PTS,split=2[bg][fg];"
-        f"[bg]boxblur=25:8,eq=brightness=-0.12[bg_blur];"
-        f"[fg]scale=iw*0.82:ih*0.82,rotate={tilt_rad}:fillcolor=black@0[fg_tilt];"
-        f"[bg_blur][fg_tilt]overlay=(W-w)/2:(H-h)/2,"
-        f"drawbox=x=0:y=0:w=iw:h=ih*0.04:color=black@0.45:t=fill,"
-        f"drawbox=x=0:y=ih*0.96:w=iw:h=ih*0.04:color=black@0.45:t=fill,"
-        f"drawbox=x=0:y=ih-10:w='iw*(t/{eff_dur})':h=10:color=yellow@0.9:t=fill[vout]"
-    )
+    # Download random 40% B-roll image from images.txt
+    broll_img = download_valid_image(work_dir)
 
     unique_id = uuid.uuid4().hex[:16]
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
@@ -293,11 +369,57 @@ def make_video_fully_unique(input_video: str, output_video: str):
         "Sony Alpha ZV-E10 II"
     ])
 
-    cmd = [
-        "ffmpeg", "-y", "-i", input_video,
-        "-filter_complex", filter_complex,
-        "-map", "[vout]",
-    ]
+    if broll_img:
+        print("    -> Applying 60% Top Video + 40% Bottom Image Split-Screen (1080x1920)...", flush=True)
+        # Top 60% = 1080x1152 | Bottom 40% = 1080x768 -> Total = 1080x1920
+        filter_complex = (
+            f"[0:v]trim=start={trim_start}:end={trim_end},setpts=PTS-STARTPTS,"
+            f"select='{jump_cut_expr}',setpts=N/FRAME_RATE/TB,"
+            f"hflip,"
+            f"lutrgb=r='clip(val+{r_shift},0,255)':g='clip(val+{g_shift},0,255)':b='clip(val+{b_shift},0,255)',"
+            f"scale=iw*{zoom}:ih*{zoom},"
+            f"crop=iw/{zoom}:ih/{zoom}:x='(iw-ow)/2+sin(t*2.0)*8':y='(ih-oh)/2+cos(t*1.7)*8',"
+            f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}:gamma={gamma},"
+            f"hue=h={hue_shift},unsharp=5:5:0.8:5:5:0.0,noise=alls=6:allf=t+u,"
+            f"setpts={pts_factor}*PTS,"
+            f"scale=1080:1152:force_original_aspect_ratio=increase,crop=1080:1152,setsar=1,format=yuv420p[top_vid];"
+            f"[1:v]scale=1080:768:force_original_aspect_ratio=increase,crop=1080:768,setsar=1,format=yuv420p[bot_img];"
+            f"[top_vid][bot_img]vstack=inputs=2,"
+            f"drawbox=x=0:y=1148:w=1080:h=8:color=white@0.9:t=fill,"
+            f"drawbox=x=0:y=1910:w='iw*(t/{eff_dur})':h=10:color=yellow@0.9:t=fill[vout]"
+        )
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", input_video,
+            "-loop", "1", "-i", broll_img,
+            "-filter_complex", filter_complex,
+            "-map", "[vout]",
+            "-shortest"
+        ]
+    else:
+        print("    [WARN] Image nahi mili, blurred-frame fallback use kar rahe hain.", flush=True)
+        tilt_rad = round(random.uniform(-0.018, 0.018), 4)
+        filter_complex = (
+            f"[0:v]trim=start={trim_start}:end={trim_end},setpts=PTS-STARTPTS,"
+            f"select='{jump_cut_expr}',setpts=N/FRAME_RATE/TB,"
+            f"hflip,"
+            f"lutrgb=r='clip(val+{r_shift},0,255)':g='clip(val+{g_shift},0,255)':b='clip(val+{b_shift},0,255)',"
+            f"scale=iw*{zoom}:ih*{zoom},"
+            f"crop=iw/{zoom}:ih/{zoom}:x='(iw-ow)/2+sin(t*2.0)*10':y='(ih-oh)/2+cos(t*1.7)*10',"
+            f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}:gamma={gamma},"
+            f"hue=h={hue_shift},unsharp=5:5:0.8:5:5:0.0,noise=alls=7:allf=t+u,vignette=PI/4,"
+            f"setpts={pts_factor}*PTS,split=2[bg][fg];"
+            f"[bg]boxblur=25:8,eq=brightness=-0.12[bg_blur];"
+            f"[fg]scale=iw*0.82:ih*0.82,rotate={tilt_rad}:fillcolor=black@0[fg_tilt];"
+            f"[bg_blur][fg_tilt]overlay=(W-w)/2:(H-h)/2,"
+            f"drawbox=x=0:y=ih-10:w='iw*(t/{eff_dur})':h=10:color=yellow@0.9:t=fill[vout]"
+        )
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", input_video,
+            "-filter_complex", filter_complex,
+            "-map", "[vout]"
+        ]
 
     if MUTE_ORIGINAL_AUDIO or not has_audio_stream(input_video):
         cmd += ["-an"]
@@ -325,32 +447,6 @@ def make_video_fully_unique(input_video: str, output_video: str):
 # ==========================================
 # STEP 4: TRUE NON-REPEATING RANDOM MUSIC (music.txt)
 # ==========================================
-def extract_drive_id(url: str):
-    patterns = [
-        r"/file/d/([a-zA-Z0-9_-]+)",
-        r"[?&]id=([a-zA-Z0-9_-]+)",
-        r"/uc\?.*id=([a-zA-Z0-9_-]+)"
-    ]
-    for pat in patterns:
-        m = re.search(pat, url)
-        if m:
-            return m.group(1)
-    return None
-
-
-def load_music_history() -> list:
-    if MUSIC_HISTORY_FILE.exists():
-        try:
-            return json.loads(MUSIC_HISTORY_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            return []
-    return []
-
-
-def save_music_history(used_list: list):
-    MUSIC_HISTORY_FILE.write_text(json.dumps(used_list, indent=2), encoding="utf-8")
-
-
 def download_valid_music(work_dir: Path):
     if not MUSIC_FILE.exists():
         print("    [WARN] music.txt file nahi mili!", flush=True)
@@ -364,7 +460,7 @@ def download_valid_music(work_dir: Path):
         print("    [WARN] music.txt khali hai!", flush=True)
         return None
 
-    used_links = load_music_history()
+    used_links = load_json_list(MUSIC_HISTORY_FILE)
     unused_links = [u for u in all_links if u not in used_links]
 
     if not unused_links:
@@ -389,7 +485,7 @@ def download_valid_music(work_dir: Path):
 
         if os.path.exists(music_path) and has_audio_stream(music_path):
             used_links.append(url)
-            save_music_history(used_links)
+            save_json_list(MUSIC_HISTORY_FILE, used_links)
             print("    [OK] Unique random music downloaded & logged.", flush=True)
             return music_path
 
@@ -404,7 +500,7 @@ def download_valid_music(work_dir: Path):
                     f.write(r.content)
                 if has_audio_stream(music_path):
                     used_links.append(url)
-                    save_music_history(used_links)
+                    save_json_list(MUSIC_HISTORY_FILE, used_links)
                     print("    [OK] Unique random music downloaded via direct request & logged.", flush=True)
                     return music_path
         except Exception as e:
@@ -431,7 +527,6 @@ def add_final_bg_music(input_video: str, output_video: str, work_dir: Path):
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
     chosen_encoder = random.choice(["Apple iPhone 16 Pro Max", "Samsung Galaxy S25 Ultra", "Google Pixel 9 Pro"])
 
-    # Auto-repeat (-stream_loop -1) agar music chhota hai, Auto-trim (-shortest) agar music bada hai
     if has_audio_stream(input_video):
         filter_complex = (
             f"[0:a]volume=0.70[a0];"
@@ -622,11 +717,9 @@ def push_video_to_target_repo(video_path: str, output_filename: str) -> str:
 # MAIN BATCH RUNNER
 # ==========================================
 def process_all_videos():
-    # 1. Load cooling log & delete 30+ days old videos
     cooling_history = load_cooling_history()
     cooling_history = cleanup_expired_videos(cooling_history)
 
-    # 2. Pick only NEW videos (jo cooling_history mein nahi hain)
     videos = [
         p for p in INPUT_DIR.iterdir()
         if p.is_file()
@@ -650,7 +743,7 @@ def process_all_videos():
                 work_dir = Path(tmp)
                 step1 = str(work_dir / "s1_nocap.mp4")
                 step2 = str(work_dir / "s2_audio.mp4")
-                step3 = str(work_dir / "s3_unique.mp4")
+                step3 = str(work_dir / "s3_split_unique.mp4")
 
                 unique_tag = uuid.uuid4().hex[:8]
                 final_name = f"fact_{unique_tag}.mp4"
@@ -662,13 +755,12 @@ def process_all_videos():
                 print("  [2/6] Handling original audio...", flush=True)
                 clean_audio(step1, step2, work_dir)
 
-                print("  [3/6] Applying Z+ copyright & visual fingerprint bypass...", flush=True)
-                make_video_fully_unique(step2, step3)
+                print("  [3/6] Applying Z+ bypass & 60/40 Image Split-Screen...", flush=True)
+                make_video_fully_unique(step2, step3, work_dir)
 
                 print("  [4/6] Adding final random copyright-free music from music.txt...", flush=True)
                 add_final_bg_music(step3, final_out, work_dir)
 
-                # Safety check: agar kisi wajah se final_out na bani ho toh step3 fallback
                 if not os.path.exists(final_out) or os.path.getsize(final_out) < 1000:
                     print("  [WARN] final_out missing/empty after music step, using step3 fallback.", flush=True)
                     shutil.copy2(step3, final_out)
@@ -680,7 +772,6 @@ def process_all_videos():
                 server_name, direct_link = upload_with_fallback(final_out)
                 save_link_to_csv(video_file.name, server_name, direct_link, target_path)
 
-            # Cooling log update (30 din baad auto-delete hoga)
             cooling_history[video_file.name] = time.time()
             save_cooling_history(cooling_history)
             print(f"<<< DONE: {video_file.name} (30-day cooling started) -> {target_path}", flush=True)
