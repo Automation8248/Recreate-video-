@@ -212,7 +212,7 @@ def download_valid_image(work_dir: Path):
 
 
 # ==========================================
-# STEP 1: ZERO-LEAK AUTO-CAPTION REMOVAL
+# STEP 1: FAST ZERO-LEAK AUTO-CAPTION REMOVAL (10x FASTER)
 # ==========================================
 def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
     if not REMOVE_BURNED_CAPTIONS:
@@ -229,7 +229,11 @@ def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     y_start, y_end = int(h * 0.08), int(h * 0.96)
 
-    print(f"    -> Pass 1/2: Scanning {total_frames} frames for captions...", flush=True)
+    # Har 8th frame (30fps) ya 15th frame (60fps) scan karega -> 10x faster
+    scan_step = 15 if fps > 45 else 8
+    scale = 0.5  # Half resolution par OCR (4x faster)
+
+    print(f"    -> Pass 1/2: Fast-scanning {total_frames} frames (step={scan_step})...", flush=True)
     detected_boxes = {}
     frame_idx = 0
 
@@ -238,13 +242,14 @@ def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
         if not ret:
             break
 
-        if frame_idx % 2 == 0:
+        if frame_idx % scan_step == 0:
             roi = frame[y_start:y_end, 0:w]
-            results = OCR_READER.readtext(roi)
+            small_roi = cv2.resize(roi, (0, 0), fx=scale, fy=scale)
+            results = OCR_READER.readtext(small_roi)
             boxes = []
             for (bbox, text, conf) in results:
-                if conf > 0.15:
-                    pts = np.array(bbox, dtype=np.int32)
+                if conf > 0.20:
+                    pts = (np.array(bbox, dtype=np.float32) / scale).astype(np.int32)
                     pts[:, 1] += y_start
                     boxes.append(pts)
             if boxes:
@@ -254,7 +259,7 @@ def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
 
     cap.release()
 
-    print("    -> Pass 2/2: Removing captions with temporal buffer...", flush=True)
+    print("    -> Pass 2/2: Removing captions...", flush=True)
     cap = cv2.VideoCapture(input_video)
     temp_silent = str(work_dir / f"temp_silent_{int(time.time())}.mp4")
     out = cv2.VideoWriter(temp_silent, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
@@ -269,7 +274,7 @@ def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
 
         mask = np.zeros((h, w), dtype=np.uint8)
         has_text = False
-        for offset in range(-3, 4):
+        for offset in range(-scan_step, scan_step + 1):
             boxes = detected_boxes.get(frame_idx + offset)
             if boxes:
                 has_text = True
@@ -278,7 +283,7 @@ def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
 
         if has_text:
             mask = cv2.dilate(mask, kernel, iterations=2)
-            frame = cv2.inpaint(frame, mask, 7, cv2.INPAINT_TELEA)
+            frame = cv2.inpaint(frame, mask, 5, cv2.INPAINT_TELEA)
 
         out.write(frame)
         frame_idx += 1
