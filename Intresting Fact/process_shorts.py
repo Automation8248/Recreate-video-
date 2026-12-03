@@ -213,7 +213,7 @@ def download_valid_image(work_dir: Path):
 
 
 # ==========================================
-# STEP 1: ULTRA-FAST CAPTION REMOVAL (2-3 MIN TOTAL)
+# STEP 1: ULTRA-FAST CAPTION REMOVAL
 # ==========================================
 def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
     if not REMOVE_BURNED_CAPTIONS:
@@ -331,16 +331,13 @@ def clean_audio(input_video: str, output_video: str, work_dir: Path, mode: str =
 def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path):
     duration = get_duration(input_video)
 
-    # 1. Start & End Trim
     trim_start = 2.0 if duration > 12 else 0.0
     trim_end = max(duration - 2.0, trim_start + 3.0) if duration > 12 else duration
 
-    # 2. Exact RGB Pixel Shift
     r_shift = SYS_RAND.choice([-5, -4, 4, 5])
     g_shift = SYS_RAND.choice([-4, -3, 3, 4])
     b_shift = SYS_RAND.choice([-5, -4, 4, 5])
 
-    # 3. Strong Visual, Speed & Texture Randomization
     zoom = round(SYS_RAND.uniform(1.12, 1.17), 3)
     brightness = round(SYS_RAND.uniform(-0.05, 0.05), 3)
     contrast = round(SYS_RAND.uniform(1.06, 1.14), 3)
@@ -352,7 +349,6 @@ def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path)
     crf_val = str(SYS_RAND.choice([21, 22, 23]))
     gop_size = str(SYS_RAND.choice([25, 40, 55]))
 
-    # Har 2.0 sec par 0.35 sec micro jump-cut (continuous AI match break)
     jump_cut_expr = "lt(mod(t,2.0),1.65)"
     eff_dur = max((trim_end - trim_start) / speed, 1.0)
 
