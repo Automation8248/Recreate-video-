@@ -19,6 +19,9 @@ from datetime import datetime, timezone
 # PyTorch/EasyOCR CPU warnings suppress karne ke liye
 warnings.filterwarnings("ignore", category=UserWarning)
 
+# True OS-level randomness (har run par alag seed)
+SYS_RAND = random.SystemRandom()
+
 # ==========================================
 # CONFIGURATION (ALL OPTIONS KEPT INTACT)
 # ==========================================
@@ -38,7 +41,7 @@ GH_TOKEN = os.environ.get("GH_TOKEN", "").strip()
 
 MAX_DURATION_SEC = 125          # 2 minute max (+5s buffer)
 COOLING_DAYS = 30               # 30 days cooling -> phir automatic delete
-REMOVE_BURNED_CAPTIONS = True   # Zero-leak 2-pass auto-caption removal
+REMOVE_BURNED_CAPTIONS = True   # Ultra-fast auto-caption removal
 MUTE_ORIGINAL_AUDIO = True      # True = Original audio 100% mute (best for copyright bypass)
 AUDIO_MODE = "no_vocals"        # Sirf tab use hoga jab MUTE_ORIGINAL_AUDIO = False ho
 ADD_BG_MUSIC = True             # music.txt se random Drive music add karega
@@ -166,13 +169,12 @@ def download_valid_image(work_dir: Path):
         used_links = []
         unused_links = list(all_links)
 
-    random.shuffle(unused_links)
+    SYS_RAND.shuffle(unused_links)
 
     for idx, url in enumerate(unused_links):
         img_path = str(work_dir / f"broll_img_{idx}_{int(time.time())}.jpg")
         print(f"    -> Trying random unused image ({idx + 1}/{len(unused_links)}): {url}", flush=True)
 
-        # Method 1: gdown
         try:
             file_id = extract_drive_id(url)
             if file_id:
@@ -188,7 +190,6 @@ def download_valid_image(work_dir: Path):
             print("    [OK] Valid B-roll image downloaded & logged.", flush=True)
             return img_path
 
-        # Method 2: Direct requests fallback
         try:
             direct_url = url
             file_id = extract_drive_id(url)
@@ -212,14 +213,11 @@ def download_valid_image(work_dir: Path):
 
 
 # ==========================================
-# STEP 1: FAST ZERO-LEAK AUTO-CAPTION REMOVAL (10x FASTER)
+# STEP 1: ULTRA-FAST CAPTION REMOVAL (2-3 MIN TOTAL)
 # ==========================================
 def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
     if not REMOVE_BURNED_CAPTIONS:
-        subprocess.run([
-            "ffmpeg", "-y", "-i", input_video,
-            "-map", "0:v", "-map", "0:a?", "-c", "copy", "-sn", output_video
-        ], check=True)
+        shutil.copy2(input_video, output_video)
         return
 
     cap = cv2.VideoCapture(input_video)
@@ -229,12 +227,11 @@ def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     y_start, y_end = int(h * 0.08), int(h * 0.96)
 
-    # Har 8th frame (30fps) ya 15th frame (60fps) scan karega -> 10x faster
-    scan_step = 15 if fps > 45 else 8
-    scale = 0.5  # Half resolution par OCR (4x faster)
+    scan_step = max(int(fps // 2), 12)
+    scale = 0.4
 
-    print(f"    -> Pass 1/2: Fast-scanning {total_frames} frames (step={scan_step})...", flush=True)
-    detected_boxes = {}
+    print(f"    -> Pass 1/2: Ultra-fast OCR scan ({total_frames} frames, step={scan_step})...", flush=True)
+    detected_rects = {}
     frame_idx = 0
 
     while True:
@@ -246,56 +243,52 @@ def remove_shorts_captions(input_video: str, output_video: str, work_dir: Path):
             roi = frame[y_start:y_end, 0:w]
             small_roi = cv2.resize(roi, (0, 0), fx=scale, fy=scale)
             results = OCR_READER.readtext(small_roi)
-            boxes = []
+            rects = []
             for (bbox, text, conf) in results:
                 if conf > 0.20:
-                    pts = (np.array(bbox, dtype=np.float32) / scale).astype(np.int32)
-                    pts[:, 1] += y_start
-                    boxes.append(pts)
-            if boxes:
-                detected_boxes[frame_idx] = boxes
+                    xs = [int(p[0] / scale) for p in bbox]
+                    ys = [int(p[1] / scale) + y_start for p in bbox]
+                    x1 = max(0, min(xs) - 12)
+                    y1 = max(0, min(ys) - 12)
+                    x2 = min(w, max(xs) + 12)
+                    y2 = min(h, max(ys) + 12)
+                    if x2 > x1 and y2 > y1:
+                        rects.append((x1, y1, x2, y2))
+            if rects:
+                detected_rects[frame_idx] = rects
 
         frame_idx += 1
 
     cap.release()
 
-    print("    -> Pass 2/2: Removing captions...", flush=True)
+    print("    -> Pass 2/2: Fast box-blurring captions...", flush=True)
     cap = cv2.VideoCapture(input_video)
-    temp_silent = str(work_dir / f"temp_silent_{int(time.time())}.mp4")
-    out = cv2.VideoWriter(temp_silent, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    out = cv2.VideoWriter(output_video, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
 
-    kernel = np.ones((21, 21), np.uint8)
     frame_idx = 0
-
     while True:
         ret, frame = cap.read()
         if not ret:
             break
 
-        mask = np.zeros((h, w), dtype=np.uint8)
-        has_text = False
-        for offset in range(-scan_step, scan_step + 1):
-            boxes = detected_boxes.get(frame_idx + offset)
-            if boxes:
-                has_text = True
-                for pts in boxes:
-                    cv2.fillPoly(mask, [pts], 255)
+        nearest_key = round(frame_idx / scan_step) * scan_step
+        rects = (
+            detected_rects.get(nearest_key)
+            or detected_rects.get(nearest_key - scan_step)
+            or detected_rects.get(nearest_key + scan_step)
+        )
 
-        if has_text:
-            mask = cv2.dilate(mask, kernel, iterations=2)
-            frame = cv2.inpaint(frame, mask, 5, cv2.INPAINT_TELEA)
+        if rects:
+            for (x1, y1, x2, y2) in rects:
+                region = frame[y1:y2, x1:x2]
+                if region.size > 0:
+                    frame[y1:y2, x1:x2] = cv2.GaussianBlur(region, (51, 51), 0)
 
         out.write(frame)
         frame_idx += 1
 
     cap.release()
     out.release()
-
-    subprocess.run([
-        "ffmpeg", "-y", "-i", temp_silent, "-i", input_video,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-        "-c:a", "aac", "-map", "0:v:0", "-map", "1:a:0?", "-sn", output_video
-    ], check=True)
 
 
 # ==========================================
@@ -333,7 +326,7 @@ def clean_audio(input_video: str, output_video: str, work_dir: Path, mode: str =
 
 
 # ==========================================
-# STEP 3: Z+ BYPASS + 60% VIDEO / 40% IMAGE SPLIT-SCREEN
+# STEP 3: Z++ ANTI-AI BYPASS + 60/40 IMAGE SPLIT-SCREEN
 # ==========================================
 def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path):
     duration = get_duration(input_video)
@@ -343,30 +336,31 @@ def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path)
     trim_end = max(duration - 2.0, trim_start + 3.0) if duration > 12 else duration
 
     # 2. Exact RGB Pixel Shift
-    r_shift = random.choice([-4, -3, 3, 4])
-    g_shift = random.choice([-3, -2, 2, 3])
-    b_shift = random.choice([-4, -3, 3, 4])
+    r_shift = SYS_RAND.choice([-5, -4, 4, 5])
+    g_shift = SYS_RAND.choice([-4, -3, 3, 4])
+    b_shift = SYS_RAND.choice([-5, -4, 4, 5])
 
     # 3. Strong Visual, Speed & Texture Randomization
-    zoom = round(random.uniform(1.10, 1.15), 3)
-    brightness = round(random.uniform(-0.04, 0.04), 3)
-    contrast = round(random.uniform(1.05, 1.12), 3)
-    saturation = round(random.uniform(1.06, 1.16), 3)
-    gamma = round(random.uniform(0.96, 1.05), 3)
-    hue_shift = round(random.uniform(-8.0, 8.0), 2)
-    speed = round(random.uniform(1.10, 1.14), 3)
+    zoom = round(SYS_RAND.uniform(1.12, 1.17), 3)
+    brightness = round(SYS_RAND.uniform(-0.05, 0.05), 3)
+    contrast = round(SYS_RAND.uniform(1.06, 1.14), 3)
+    saturation = round(SYS_RAND.uniform(1.08, 1.18), 3)
+    gamma = round(SYS_RAND.uniform(0.95, 1.06), 3)
+    hue_shift = round(SYS_RAND.uniform(-10.0, 10.0), 2)
+    speed = round(SYS_RAND.uniform(1.12, 1.16), 3)
     pts_factor = round(1.0 / speed, 5)
-    crf_val = str(random.choice([21, 22, 23]))
-    gop_size = str(random.choice([30, 45, 60]))
+    crf_val = str(SYS_RAND.choice([21, 22, 23]))
+    gop_size = str(SYS_RAND.choice([25, 40, 55]))
 
-    jump_cut_expr = "lt(mod(t,2.4),2.05)"
+    # Har 2.0 sec par 0.35 sec micro jump-cut (continuous AI match break)
+    jump_cut_expr = "lt(mod(t,2.0),1.65)"
     eff_dur = max((trim_end - trim_start) / speed, 1.0)
 
     broll_img = download_valid_image(work_dir)
 
     unique_id = uuid.uuid4().hex[:16]
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
-    chosen_encoder = random.choice([
+    chosen_encoder = SYS_RAND.choice([
         "Apple iPhone 16 Pro Max",
         "Samsung Galaxy S25 Ultra",
         "Google Pixel 9 Pro",
@@ -374,18 +368,19 @@ def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path)
     ])
 
     if broll_img:
-        print("    -> Applying 60% Top Video + 40% Bottom Image Split-Screen (1080x1920)...", flush=True)
+        print("    -> Applying Z++ Bypass + 60% Top Video / 40% Bottom Image (1080x1920)...", flush=True)
         filter_complex = (
             f"[0:v]trim=start={trim_start}:end={trim_end},setpts=PTS-STARTPTS,"
             f"select='{jump_cut_expr}',setpts=N/FRAME_RATE/TB,"
             f"hflip,"
             f"lutrgb=r='clip(val+{r_shift},0,255)':g='clip(val+{g_shift},0,255)':b='clip(val+{b_shift},0,255)',"
             f"scale=iw*{zoom}:ih*{zoom},"
-            f"crop=iw/{zoom}:ih/{zoom}:x='(iw-ow)/2+sin(t*2.0)*8':y='(ih-oh)/2+cos(t*1.7)*8',"
+            f"crop=iw/{zoom}:ih/{zoom}:x='(iw-ow)/2+sin(t*2.4)*10':y='(ih-oh)/2+cos(t*2.1)*10',"
             f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}:gamma={gamma},"
-            f"hue=h={hue_shift},unsharp=5:5:0.8:5:5:0.0,noise=alls=6:allf=t+u,"
+            f"hue=h={hue_shift},unsharp=5:5:0.9:5:5:0.0,noise=alls=8:allf=t+u,"
             f"setpts={pts_factor}*PTS,"
-            f"scale=1080:1152:force_original_aspect_ratio=increase,crop=1080:1152,setsar=1,format=yuv420p[top_vid];"
+            f"scale=1080:1152:force_original_aspect_ratio=increase,crop=1080:1152,"
+            f"drawgrid=w=44:h=44:t=1:c=white@0.06,setsar=1,format=yuv420p[top_vid];"
             f"[1:v]scale=1080:768:force_original_aspect_ratio=increase,crop=1080:768,setsar=1,format=yuv420p[bot_img];"
             f"[top_vid][bot_img]vstack=inputs=2,"
             f"drawbox=x=0:y=1148:w=1080:h=8:color=white@0.9:t=fill,"
@@ -400,20 +395,21 @@ def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path)
             "-shortest"
         ]
     else:
-        print("    [WARN] Image nahi mili, blurred-frame fallback use kar rahe hain.", flush=True)
-        tilt_rad = round(random.uniform(-0.018, 0.018), 4)
+        print("    [WARN] Image nahi mili, Z++ blurred-frame fallback use kar rahe hain.", flush=True)
+        tilt_rad = round(SYS_RAND.uniform(-0.02, 0.02), 4)
         filter_complex = (
             f"[0:v]trim=start={trim_start}:end={trim_end},setpts=PTS-STARTPTS,"
             f"select='{jump_cut_expr}',setpts=N/FRAME_RATE/TB,"
             f"hflip,"
             f"lutrgb=r='clip(val+{r_shift},0,255)':g='clip(val+{g_shift},0,255)':b='clip(val+{b_shift},0,255)',"
             f"scale=iw*{zoom}:ih*{zoom},"
-            f"crop=iw/{zoom}:ih/{zoom}:x='(iw-ow)/2+sin(t*2.0)*10':y='(ih-oh)/2+cos(t*1.7)*10',"
+            f"crop=iw/{zoom}:ih/{zoom}:x='(iw-ow)/2+sin(t*2.4)*10':y='(ih-oh)/2+cos(t*2.1)*10',"
             f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}:gamma={gamma},"
-            f"hue=h={hue_shift},unsharp=5:5:0.8:5:5:0.0,noise=alls=7:allf=t+u,vignette=PI/4,"
+            f"hue=h={hue_shift},unsharp=5:5:0.9:5:5:0.0,noise=alls=8:allf=t+u,vignette=PI/4,"
             f"setpts={pts_factor}*PTS,split=2[bg][fg];"
             f"[bg]boxblur=25:8,eq=brightness=-0.12[bg_blur];"
-            f"[fg]scale=iw*0.82:ih*0.82,rotate={tilt_rad}:fillcolor=black@0[fg_tilt];"
+            f"[fg]scale=iw*0.80:ih*0.80,rotate={tilt_rad}:fillcolor=black@0,"
+            f"drawgrid=w=44:h=44:t=1:c=white@0.06[fg_tilt];"
             f"[bg_blur][fg_tilt]overlay=(W-w)/2:(H-h)/2,"
             f"drawbox=x=0:y=ih-10:w='iw*(t/{eff_dur})':h=10:color=yellow@0.9:t=fill[vout]"
         )
@@ -437,7 +433,7 @@ def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path)
         "-metadata", f"comment=UID_{unique_id}",
         "-metadata", f"encoder={chosen_encoder}",
         "-metadata", f"creation_time={now_iso}",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", crf_val,
+        "-c:v", "libx264", "-preset", "superfast", "-crf", crf_val,
         "-g", gop_size,
         "-pix_fmt", "yuv420p",
         "-r", "30",
@@ -471,7 +467,7 @@ def download_valid_music(work_dir: Path):
         used_links = []
         unused_links = list(all_links)
 
-    random.shuffle(unused_links)
+    SYS_RAND.shuffle(unused_links)
 
     for idx, url in enumerate(unused_links):
         music_path = str(work_dir / f"bg_music_{idx}_{int(time.time())}.audio")
@@ -525,10 +521,10 @@ def add_final_bg_music(input_video: str, output_video: str, work_dir: Path):
         shutil.copy2(input_video, output_video)
         return
 
-    pitch = round(random.uniform(0.98, 1.02), 3)
+    pitch = round(SYS_RAND.uniform(0.97, 1.03), 3)
     unique_id = uuid.uuid4().hex[:14]
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
-    chosen_encoder = random.choice(["Apple iPhone 16 Pro Max", "Samsung Galaxy S25 Ultra", "Google Pixel 9 Pro"])
+    chosen_encoder = SYS_RAND.choice(["Apple iPhone 16 Pro Max", "Samsung Galaxy S25 Ultra", "Google Pixel 9 Pro"])
 
     if has_audio_stream(input_video):
         filter_complex = (
@@ -556,7 +552,7 @@ def add_final_bg_music(input_video: str, output_video: str, work_dir: Path):
         output_video
     ]
     subprocess.run(cmd, check=True)
-    print("    [SUCCESS] Fresh copyright-free music merged into final video!", flush=True)
+    print("    [SUCCESS] Fresh random music merged into final video!", flush=True)
 
 
 # ==========================================
@@ -737,7 +733,6 @@ def process_all_videos():
     for video_file in videos:
         print(f"\n>>> Processing: {video_file.name}", flush=True)
         try:
-            # Corrupted ya Git LFS pointer file check
             if video_file.stat().st_size < 10_000:
                 print(f"  [SKIP] {video_file.name} corrupted ya LFS pointer file hai (size < 10KB).", flush=True)
                 continue
@@ -757,13 +752,13 @@ def process_all_videos():
                 final_name = f"fact_{unique_tag}.mp4"
                 final_out = str(work_dir / final_name)
 
-                print("  [1/6] Removing auto-captions (Zero-Leak 2-Pass)...", flush=True)
+                print("  [1/6] Removing auto-captions (Ultra-Fast)...", flush=True)
                 remove_shorts_captions(str(video_file), step1, work_dir)
 
                 print("  [2/6] Handling original audio...", flush=True)
                 clean_audio(step1, step2, work_dir)
 
-                print("  [3/6] Applying Z+ bypass & 60/40 Image Split-Screen...", flush=True)
+                print("  [3/6] Applying Z++ bypass & 60/40 Image Split-Screen...", flush=True)
                 make_video_fully_unique(step2, step3, work_dir)
 
                 print("  [4/6] Adding final random copyright-free music from music.txt...", flush=True)
