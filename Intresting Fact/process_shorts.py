@@ -326,7 +326,7 @@ def clean_audio(input_video: str, output_video: str, work_dir: Path, mode: str =
 
 
 # ==========================================
-# STEP 3: Z++ ANTI-AI BYPASS + 60/40 IMAGE SPLIT-SCREEN
+# STEP 3: Z++ ANTI-AI BYPASS + 60/40 IMAGE SPLIT-SCREEN (FIXED)
 # ==========================================
 def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path):
     duration = get_duration(input_video)
@@ -378,14 +378,14 @@ def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path)
             f"scale=1080:1152:force_original_aspect_ratio=increase,crop=1080:1152,"
             f"drawgrid=w=44:h=44:t=1:c=white@0.06,setsar=1,format=yuv420p[top_vid];"
             f"[1:v]scale=1080:768:force_original_aspect_ratio=increase,crop=1080:768,setsar=1,format=yuv420p[bot_img];"
-            f"[top_vid][bot_img]vstack=inputs=2,"
+            f"[top_vid][bot_img]vstack=inputs=2:shortest=1,"
             f"drawbox=x=0:y=1148:w=1080:h=8:color=white@0.9:t=fill,"
             f"drawbox=x=0:y=1910:w='iw*(t/{eff_dur})':h=10:color=yellow@0.9:t=fill[vout]"
         )
         cmd = [
             "ffmpeg", "-y",
             "-i", input_video,
-            "-loop", "1", "-i", broll_img,
+            "-loop", "1", "-t", str(round(eff_dur + 2, 2)), "-i", broll_img,
             "-filter_complex", filter_complex,
             "-map", "[vout]",
             "-shortest"
