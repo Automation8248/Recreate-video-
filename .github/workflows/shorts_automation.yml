@@ -1,18 +1,6 @@
-name: Shorts Auto
+name: Shorts Auto Cleaner, Z++ Bypass & Target Repo Pusher
 
 on:
-  push:
-    paths:
-      - 'Intresting Fact/videos/**/*.mp4'
-      - 'Intresting Fact/videos/**/*.MP4'
-      - 'Intresting Fact/videos/**/*.mov'
-      - 'Intresting Fact/videos/**/*.MOV'
-      - 'Intresting Fact/videos/**/*.mkv'
-      - 'Intresting Fact/videos/**/*.webm'
-      - 'Intresting Fact/videos/**/*.avi'
-      - 'Intresting Fact/videos/**/*.m4v'
-  schedule:
-    - cron: '0 0 * * *'   # Daily run for 30-day cooling auto-delete
   workflow_dispatch:
 
 permissions:
