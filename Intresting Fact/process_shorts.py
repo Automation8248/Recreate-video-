@@ -73,10 +73,12 @@ def save_cooling_history(history: dict):
     COOLING_FILE.write_text(json.dumps(history, indent=2), encoding="utf-8")
 
 
-def cleanup_expired_videos(history: dict) -> dict:
+def cleanup_expired_videos(history: dict, stage: str = "CHECK") -> dict:
+    print(f"[{stage}] Checking for 30-day expired videos to delete...", flush=True)
     now_ts = time.time()
     cutoff_sec = COOLING_DAYS * 86400
     updated = {}
+    deleted_count = 0
 
     for filename, used_ts in history.items():
         age_sec = now_ts - float(used_ts)
@@ -86,11 +88,15 @@ def cleanup_expired_videos(history: dict) -> dict:
         if age_sec >= cutoff_sec:
             if video_path.exists():
                 video_path.unlink()
+                deleted_count += 1
                 print(f"[AUTO-DELETE] {filename} ({age_days:.1f} days complete) deleted from videos/.", flush=True)
             else:
                 print(f"[CLEANUP] {filename} already removed, clearing from cooling log.", flush=True)
         else:
             updated[filename] = used_ts
+
+    if deleted_count == 0:
+        print(f"[{stage}] Koi bhi video 30 days se purani nahi hai.", flush=True)
 
     save_cooling_history(updated)
     return updated
@@ -326,7 +332,7 @@ def clean_audio(input_video: str, output_video: str, work_dir: Path, mode: str =
 
 
 # ==========================================
-# STEP 3: Z++ ANTI-AI BYPASS + 60/40 IMAGE SPLIT-SCREEN (FIXED)
+# STEP 3: Z++ ANTI-AI BYPASS + 60/40 IMAGE SPLIT-SCREEN
 # ==========================================
 def make_video_fully_unique(input_video: str, output_video: str, work_dir: Path):
     duration = get_duration(input_video)
@@ -712,8 +718,9 @@ def push_video_to_target_repo(video_path: str, output_filename: str) -> str:
 # MAIN BATCH RUNNER
 # ==========================================
 def process_all_videos():
+    # 1. Automation RUN hone par cleanup check
     cooling_history = load_cooling_history()
-    cooling_history = cleanup_expired_videos(cooling_history)
+    cooling_history = cleanup_expired_videos(cooling_history, stage="START CHECK")
 
     videos = [
         p for p in INPUT_DIR.iterdir()
@@ -724,59 +731,62 @@ def process_all_videos():
 
     if not videos:
         print("No new videos to process (all are either done or in 30-day cooling).", flush=True)
-        return
+    else:
+        for video_file in videos:
+            print(f"\n>>> Processing: {video_file.name}", flush=True)
+            try:
+                if video_file.stat().st_size < 10_000:
+                    print(f"  [SKIP] {video_file.name} corrupted ya LFS pointer file hai (size < 10KB).", flush=True)
+                    continue
 
-    for video_file in videos:
-        print(f"\n>>> Processing: {video_file.name}", flush=True)
-        try:
-            if video_file.stat().st_size < 10_000:
-                print(f"  [SKIP] {video_file.name} corrupted ya LFS pointer file hai (size < 10KB).", flush=True)
-                continue
+                duration = get_duration(str(video_file))
+                if duration > MAX_DURATION_SEC:
+                    print(f"  [SKIP] {video_file.name} is {duration:.1f}s (2 min limit se zyada).", flush=True)
+                    continue
 
-            duration = get_duration(str(video_file))
-            if duration > MAX_DURATION_SEC:
-                print(f"  [SKIP] {video_file.name} is {duration:.1f}s (2 min limit se zyada).", flush=True)
-                continue
+                with tempfile.TemporaryDirectory() as tmp:
+                    work_dir = Path(tmp)
+                    step1 = str(work_dir / "s1_nocap.mp4")
+                    step2 = str(work_dir / "s2_audio.mp4")
+                    step3 = str(work_dir / "s3_split_unique.mp4")
 
-            with tempfile.TemporaryDirectory() as tmp:
-                work_dir = Path(tmp)
-                step1 = str(work_dir / "s1_nocap.mp4")
-                step2 = str(work_dir / "s2_audio.mp4")
-                step3 = str(work_dir / "s3_split_unique.mp4")
+                    unique_tag = uuid.uuid4().hex[:8]
+                    final_name = f"fact_{unique_tag}.mp4"
+                    final_out = str(work_dir / final_name)
 
-                unique_tag = uuid.uuid4().hex[:8]
-                final_name = f"fact_{unique_tag}.mp4"
-                final_out = str(work_dir / final_name)
+                    print("  [1/6] Removing auto-captions (Ultra-Fast)...", flush=True)
+                    remove_shorts_captions(str(video_file), step1, work_dir)
 
-                print("  [1/6] Removing auto-captions (Ultra-Fast)...", flush=True)
-                remove_shorts_captions(str(video_file), step1, work_dir)
+                    print("  [2/6] Handling original audio...", flush=True)
+                    clean_audio(step1, step2, work_dir)
 
-                print("  [2/6] Handling original audio...", flush=True)
-                clean_audio(step1, step2, work_dir)
+                    print("  [3/6] Applying Z++ bypass & 60/40 Image Split-Screen...", flush=True)
+                    make_video_fully_unique(step2, step3, work_dir)
 
-                print("  [3/6] Applying Z++ bypass & 60/40 Image Split-Screen...", flush=True)
-                make_video_fully_unique(step2, step3, work_dir)
+                    print("  [4/6] Adding final random copyright-free music from music.txt...", flush=True)
+                    add_final_bg_music(step3, final_out, work_dir)
 
-                print("  [4/6] Adding final random copyright-free music from music.txt...", flush=True)
-                add_final_bg_music(step3, final_out, work_dir)
+                    if not os.path.exists(final_out) or os.path.getsize(final_out) < 1000:
+                        print("  [WARN] final_out missing/empty after music step, using step3 fallback.", flush=True)
+                        shutil.copy2(step3, final_out)
 
-                if not os.path.exists(final_out) or os.path.getsize(final_out) < 1000:
-                    print("  [WARN] final_out missing/empty after music step, using step3 fallback.", flush=True)
-                    shutil.copy2(step3, final_out)
+                    print(f"  [5/6] Pushing final video file directly to {TARGET_REPO}...", flush=True)
+                    target_path = push_video_to_target_repo(final_out, final_name)
 
-                print(f"  [5/6] Pushing final video file directly to {TARGET_REPO}...", flush=True)
-                target_path = push_video_to_target_repo(final_out, final_name)
+                    print("  [6/6] Uploading with 12-server fallback...", flush=True)
+                    server_name, direct_link = upload_with_fallback(final_out)
+                    save_link_to_csv(video_file.name, server_name, direct_link, target_path)
 
-                print("  [6/6] Uploading with 12-server fallback...", flush=True)
-                server_name, direct_link = upload_with_fallback(final_out)
-                save_link_to_csv(video_file.name, server_name, direct_link, target_path)
+                cooling_history[video_file.name] = time.time()
+                save_cooling_history(cooling_history)
+                print(f"<<< DONE: {video_file.name} (30-day cooling started) -> {target_path}", flush=True)
 
-            cooling_history[video_file.name] = time.time()
-            save_cooling_history(cooling_history)
-            print(f"<<< DONE: {video_file.name} (30-day cooling started) -> {target_path}", flush=True)
+            except Exception as e:
+                print(f"[ERROR] Failed on {video_file.name}: {e}", flush=True)
 
-        except Exception as e:
-            print(f"[ERROR] Failed on {video_file.name}: {e}", flush=True)
+    # 2. Automation COMPLETE hone ke baad dubara cleanup check
+    cooling_history = load_cooling_history()
+    cleanup_expired_videos(cooling_history, stage="POST-RUN CHECK")
 
 
 if __name__ == "__main__":
