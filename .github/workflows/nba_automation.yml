@@ -1,0 +1,42 @@
+name: NBA Video Automation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  process-nba-video:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Current Repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Run NBA Automation Script
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TARGET_REPO: "Automation8248/Postza"
+          TARGET_FOLDER: "NBA_Shorts/Videos"
+        run: |
+          cd NBA
+          python main.py
+
+      - name: Commit & Push Updated History and Cleanup
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add NBA/history.json NBA/video/
+          git diff --staged --quiet || git commit -m "Update NBA history.json and cleanup old videos"
+          git push
