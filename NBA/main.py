@@ -7,7 +7,6 @@ from datetime import datetime, timedelta, timezone
 
 # Paths (script NBA folder ke andar se run hogi)
 VIDEO_DIR = "video"
-MUSIC_DIR = "music"
 HOOK_FILE = "hook.txt"
 HISTORY_FILE = "history.json"
 TEMP_OUTPUT_DIR = "temp_output"
@@ -19,7 +18,6 @@ TARGET_REPO = os.environ.get("TARGET_REPO", "Automation8248/Postza")
 TARGET_FOLDER = os.environ.get("TARGET_FOLDER", "NBA_Shorts/Videos")
 
 VALID_VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
-VALID_AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
 CLEANUP_DAYS = 7
 
 DEFAULT_HOOKS = [
@@ -43,18 +41,6 @@ def load_history():
 def save_history(data):
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
-
-
-def get_random_music():
-    if not os.path.exists(MUSIC_DIR):
-        raise FileNotFoundError(f"Music folder nahi mila: {MUSIC_DIR}")
-    music_files = [
-        f for f in os.listdir(MUSIC_DIR)
-        if f.lower().endswith(VALID_AUDIO_EXTS) and os.path.isfile(os.path.join(MUSIC_DIR, f))
-    ]
-    if not music_files:
-        raise FileNotFoundError(f"{MUSIC_DIR} folder mein koi music file nahi hai.")
-    return os.path.join(MUSIC_DIR, random.choice(music_files))
 
 
 def get_random_hook():
@@ -130,14 +116,13 @@ def build_chunks(duration):
     return chunks
 
 
-def process_video(input_path, music_path, output_path):
-    """Multi-layer anti-copyright video & audio processing with uniform chunk dimensions"""
+def process_video(input_path, output_path):
+    """Without BG music: Pitch/tempo/EQ audio shift + micro-cuts + framed Shorts layout"""
     duration, orig_w, orig_h, has_audio = probe_video(input_path)
     chunks = build_chunks(duration)
     hook_text = get_random_hook()
     print(f"Selected Hook Title: {hook_text}")
 
-    # Hook text ko temp file mein save karein taaki special characters FFmpeg ko break na karein
     hook_temp_path = os.path.join(TEMP_OUTPUT_DIR, "current_hook.txt")
     with open(hook_temp_path, "w", encoding="utf-8") as hf:
         hf.write(hook_text)
@@ -152,8 +137,8 @@ def process_video(input_path, music_path, output_path):
     fg_w = max(fg_w, 2)
     fg_h = max(fg_h, 2)
 
-    music_tempo = random.choice([0.98, 1.01, 1.03])
     hue_shift = random.choice([-4, -2, 2, 4])
+    pitch_factor = random.choice([0.96, 1.04])
 
     filter_parts = []
     v_concat_labels = []
@@ -162,7 +147,6 @@ def process_video(input_path, music_path, output_path):
 
     for i, (start, end, zoom, speed) in enumerate(chunks):
         edited_duration += (end - start) / speed
-        # Har chunk ko crop ke baad exact fg_w x fg_h par scale karein taaki concat fail na ho
         v_chain = (
             f"[0:v]trim=start={start}:end={end},setpts=(PTS-STARTPTS)/{speed},"
             f"fps=30,hflip,crop=iw/{zoom}:ih/{zoom}:(iw-ow)/2:(ih-oh)/2,"
@@ -172,9 +156,13 @@ def process_video(input_path, music_path, output_path):
         v_concat_labels.append(f"[vc{i}]")
 
         if has_audio:
+            # Pitch shift + synced tempo taaki audio video ke saath exact sync rahe
+            adj_tempo = speed / pitch_factor
             a_chain = (
-                f"[0:a]atrim=start={start}:end={end},asetpts=PTS-STARTPTS,"
-                f"atempo={speed},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[ac{i}]"
+                f"[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                f"atrim=start={start}:end={end},asetpts=PTS-STARTPTS,"
+                f"asetrate=44100*{pitch_factor},aresample=44100,"
+                f"atempo={adj_tempo:.5f}[ac{i}]"
             )
             filter_parts.append(a_chain)
             a_concat_labels.append(f"[ac{i}]")
@@ -217,16 +205,20 @@ def process_video(input_path, music_path, output_path):
     else:
         filter_parts.append("[v_bar]null[vout]")
 
-    # Audio chain: Commentator voice frequencies stripped (lowpass=320Hz) + 92% music
+    # Audio chain (No BG Music): Frequency EQ + stereo widening on original shifted audio
     if has_audio:
         filter_parts.append(
             f"{''.join(a_concat_labels)}concat=n={n_chunks}:v=0:a=1,"
-            f"lowpass=f=320,volume=0.08[a_orig]"
+            f"highpass=f=85,lowpass=f=13500,"
+            f"equalizer=f=1000:t=q:w=1.5:g=2.5,"
+            f"equalizer=f=3200:t=q:w=2:g=-2.0,"
+            f"extrastereo=m=1.25,volume=1.05[aout]"
         )
-        filter_parts.append(f"[1:a]atempo={music_tempo},volume=0.92[a_bgm]")
-        filter_parts.append("[a_orig][a_bgm]amix=inputs=2:duration=first:normalize=0[aout]")
     else:
-        filter_parts.append(f"[1:a]atempo={music_tempo},volume=0.95[aout]")
+        # Agar source video silent hai toh valid silent audio stream generate karega
+        filter_parts.append(
+            f"anullsrc=r=44100:cl=stereo,atrim=0:{edited_duration:.2f}[aout]"
+        )
 
     filter_complex = ";".join(filter_parts)
     crf_val = random.choice(["22", "23"])
@@ -234,8 +226,6 @@ def process_video(input_path, music_path, output_path):
     cmd = [
         "ffmpeg", "-y",
         "-i", input_path,
-        "-stream_loop", "-1",
-        "-i", music_path,
         "-filter_complex", filter_complex,
         "-map", "[vout]",
         "-map", "[aout]",
@@ -317,7 +307,6 @@ def main():
 
         if unused_videos:
             selected_video = random.choice(unused_videos)
-            selected_music = get_random_music()
 
             input_path = os.path.join(VIDEO_DIR, selected_video)
             timestamp_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -325,8 +314,8 @@ def main():
             new_filename = f"nba_short_{timestamp_tag}_{base_name}.mp4"
             output_path = os.path.join(TEMP_OUTPUT_DIR, new_filename)
 
-            print(f"Processing video: {selected_video} | Music: {os.path.basename(selected_music)}")
-            process_video(input_path, selected_music, output_path)
+            print(f"Processing video (without BG music): {selected_video}")
+            process_video(input_path, output_path)
 
             print(f"Pushing {new_filename} to {TARGET_REPO}/{TARGET_FOLDER}...")
             push_to_target_repo(output_path, new_filename)
