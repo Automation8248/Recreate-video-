@@ -1,0 +1,86 @@
+name: True Crime Video Automation
+
+on:
+  schedule:
+    - cron: "30 3 * * *"      # roz subah 9:00 AM IST (03:30 UTC)
+  workflow_dispatch:           # manually bhi run kar sakte ho
+
+permissions:
+  contents: write              # history.json + purane folders ka delete commit karne ke liye
+
+concurrency:
+  group: true-crime-video
+  cancel-in-progress: false
+
+env:
+  SOCIAL_MEDIA_NAME: "YouTube Shorts"
+  AUTOMATION_NAME: "True Crime Video Automation"
+
+jobs:
+  create-video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python packages
+        run: pip install edge-tts requests
+
+      - name: Run automation
+        id: run_main
+        working-directory: "True Crime"
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: "8"
+          TARGET_REPO: "Automation8248/Postza"
+        run: python main.py
+
+      - name: Save history and cleanup (commit)
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A "True Crime/history.json" "True Crime/script"
+          if git diff --cached --quiet; then
+            echo "Koi change nahi, commit skip"
+            exit 0
+          fi
+          git commit -m "Update history and cleanup old script folders"
+          git pull --rebase
+          git push
+
+      # main.py chalne se pehle (setup/install) fail ho jaye to bhi Telegram alert mile
+      - name: Telegram alert (setup failure)
+        if: failure() && steps.run_main.outcome != 'failure'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          TEXT="❌ Automation Failed
+
+          Social Media: ${SOCIAL_MEDIA_NAME}
+          Automation: ${AUTOMATION_NAME}
+          Repository: ${{ github.repository }}
+          Folder: N/A (main.py chala hi nahi)
+
+          Error:
+          Workflow setup/commit step fail hua.
+          Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "message_thread_id=8" \
+            --data-urlencode "text=${TEXT}"
