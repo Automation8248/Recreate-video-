@@ -1,0 +1,32 @@
+[
+  {
+    "time": "0:00-0:04",
+    "duration": 4,
+    "clip_file": "clip.1.mp4",
+    "voiceover": "Why are thirteen empty frames worth ten million dollars in Boston?"
+  },
+  {
+    "time": "0:04-0:12",
+    "duration": 8,
+    "clip_file": "clip.2.mp4",
+    "voiceover": "In 1990, two men dressed as Boston cops walked into the Isabella Stewart Gardner Museum at 1 AM—and vanished with over $500 million in art."
+  },
+  {
+    "time": "0:12-0:21",
+    "duration": 9,
+    "clip_file": "clip.3.mp4",
+    "voiceover": "They spent 81 minutes inside, took the security tapes, and cut Rembrandt's only seascape right out of its frame. Stay till the end, it gets weird."
+  },
+  {
+    "time": "0:21-0:31",
+    "duration": 10,
+    "clip_file": "clip.4.mp4",
+    "voiceover": "Here's the twist most people miss: they ignored pricier masterpieces and stole a tiny bronze Napoleonic eagle finial. Today, the museum still offers up to $10 million—and no one's been charged."
+  },
+  {
+    "time": "0:31-0:36",
+    "duration": 5,
+    "clip_file": "clip.5.mp4",
+    "voiceover": "Follow for daily mysteries and comment your guess—that's why thirteen empty frames..."
+  }
+]
